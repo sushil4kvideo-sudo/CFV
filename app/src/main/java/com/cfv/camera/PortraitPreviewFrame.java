@@ -24,19 +24,19 @@ public final class PortraitPreviewFrame extends FrameLayout {
             width = Math.max(1, Math.round(height * 9f / 16f));
         }
         setMeasuredDimension(width, height);
-        int childWidth = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY);
-        int childHeight = MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY);
+        int exactWidth = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY);
+        int exactHeight = MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY);
         for (int i = 0; i < getChildCount(); i++) {
             View child = getChildAt(i);
-            measureChild(child, childWidth, childHeight);
+            ViewGroup.LayoutParams raw = child.getLayoutParams();
+            FrameLayout.LayoutParams lp = raw instanceof FrameLayout.LayoutParams
+                    ? (FrameLayout.LayoutParams) raw
+                    : new FrameLayout.LayoutParams(raw);
+            int horizontal = getPaddingLeft() + getPaddingRight() + lp.leftMargin + lp.rightMargin;
+            int vertical = getPaddingTop() + getPaddingBottom() + lp.topMargin + lp.bottomMargin;
+            int childWidthSpec = getChildMeasureSpec(exactWidth, horizontal, lp.width);
+            int childHeightSpec = getChildMeasureSpec(exactHeight, vertical, lp.height);
+            child.measure(childWidthSpec, childHeightSpec);
         }
-    }
-
-    @Override protected void measureChild(View child, int parentWidthMeasureSpec, int parentHeightMeasureSpec) {
-        ViewGroup.LayoutParams lp = child.getLayoutParams();
-        int width = lp.width >= 0 ? lp.width : getMeasuredWidth();
-        int height = lp.height >= 0 ? lp.height : getMeasuredHeight();
-        child.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
     }
 }
