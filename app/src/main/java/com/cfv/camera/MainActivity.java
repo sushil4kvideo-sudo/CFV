@@ -60,7 +60,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
     private boolean recording;
     private boolean flashOn;
     private boolean audioPermissionPending;
-    private boolean gridEnabled;
+    private boolean gridEnabled = true;
     private float maxZoom = 1f;
     private float downX;
     private float downY;
@@ -106,7 +106,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
         gridOverlay = new GridOverlay();
         previewFrame.addView(gridOverlay, 1, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        gridOverlay.setVisibility(View.GONE);
+        gridOverlay.setVisibility(View.VISIBLE);
 
         camera = new CameraController(this, new CameraController.Listener() {
             @Override public void onCameraReady(float zoom, boolean hasFlash) {
