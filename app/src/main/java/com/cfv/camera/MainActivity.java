@@ -14,7 +14,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
-import android.view.SurfaceTexture;
+import android.graphics.SurfaceTexture;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
