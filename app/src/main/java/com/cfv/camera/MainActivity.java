@@ -83,38 +83,46 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
 
         camera = new CameraController(this, new CameraController.Listener() {
             @Override public void onCameraReady(float zoom, boolean hasFlash) {
-                maxZoom = Math.max(1f, zoom);
-                flashButton.setEnabled(hasFlash);
-                flashButton.setAlpha(hasFlash ? 1f : 0.35f);
-                updateZoomLabel(1f + (maxZoom - 1f) * zoomSlider.getProgress() / 100f);
-                status.setText("● READY");
-                status.setTextColor(0xFFFFFFFF);
+                ui.post(() -> {
+                    maxZoom = Math.max(1f, zoom);
+                    flashButton.setEnabled(hasFlash);
+                    flashButton.setAlpha(hasFlash ? 1f : 0.35f);
+                    updateZoomLabel(1f + (maxZoom - 1f) * zoomSlider.getProgress() / 100f);
+                    status.setText("● READY");
+                    status.setTextColor(0xFFFFFFFF);
+                });
             }
             @Override public void onRecordingStarted() {
-                recording = true;
-                recordingStartedAt = SystemClock.elapsedRealtime();
-                recordButton.setText("STOP");
-                recordButton.setBackground(roundButton(0xFF8E0000));
-                status.setText("● RECORDING");
-                status.setTextColor(0xFFFF5252);
-                timer.setText("00:00");
-                ui.removeCallbacks(timerTick);
-                ui.post(timerTick);
+                ui.post(() -> {
+                    recording = true;
+                    recordingStartedAt = SystemClock.elapsedRealtime();
+                    recordButton.setText("STOP");
+                    recordButton.setBackground(roundButton(0xFF8E0000));
+                    status.setText("● RECORDING");
+                    status.setTextColor(0xFFFF5252);
+                    timer.setText("00:00");
+                    ui.removeCallbacks(timerTick);
+                    ui.post(timerTick);
+                });
             }
             @Override public void onRecordingStopped(Uri uri) {
-                recording = false;
-                ui.removeCallbacks(timerTick);
-                recordButton.setText("REC");
-                recordButton.setBackground(roundButton(0xFFE53935));
-                timer.setText("00:00");
-                status.setText("● READY");
-                status.setTextColor(0xFFFFFFFF);
-                if (uri != null) Toast.makeText(MainActivity.this,
-                        "Saved to Movies/CFV", Toast.LENGTH_SHORT).show();
+                ui.post(() -> {
+                    recording = false;
+                    ui.removeCallbacks(timerTick);
+                    recordButton.setText("REC");
+                    recordButton.setBackground(roundButton(0xFFE53935));
+                    timer.setText("00:00");
+                    status.setText("● READY");
+                    status.setTextColor(0xFFFFFFFF);
+                    if (uri != null) Toast.makeText(MainActivity.this,
+                            "Saved to Movies/CFV", Toast.LENGTH_SHORT).show();
+                });
             }
             @Override public void onError(String message) {
-                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
-                if (!recording) status.setText("● CAMERA ERROR");
+                ui.post(() -> {
+                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                    if (!recording) status.setText("● CAMERA ERROR");
+                });
             }
         });
 
@@ -153,7 +161,13 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
                         return true;
                     }
                     @Override public boolean onScale(ScaleGestureDetector d) {
-                        camera.setZoom(camera.getZoom() * d.getScaleFactor());
+                        float zoom = Math.max(1f, Math.min(maxZoom,
+                                camera.getZoom() * d.getScaleFactor()));
+                        camera.setZoom(zoom);
+                        int progress = maxZoom <= 1f ? 0 :
+                                Math.round((zoom - 1f) * 100f / (maxZoom - 1f));
+                        zoomSlider.setProgress(Math.max(0, Math.min(100, progress)));
+                        updateZoomLabel(zoom);
                         return true;
                     }
                 });
