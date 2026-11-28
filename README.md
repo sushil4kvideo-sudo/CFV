@@ -6,6 +6,8 @@ CFV is a native, video-only Android camera. It starts directly in the camera pre
 
 - Java and the Android SDK only; no AndroidX, AppCompat, Compose, external camera SDK, analytics, ads, or network permission.
 - Camera2 preview and recording with MediaRecorder.
+- Screenshot-inspired video-only interface with a portrait 9:16 preview frame, framing grid, lens selector, top controls, teal VIDEO label, and a dedicated record button.
+- Logical multi-camera discovery with physical-camera output routing for exposed hidden lenses; falls back to the logical 1x stream when the HAL rejects a physical output session.
 - Portrait 9:16 is the default. The app uses supported camera output sizes and rotation metadata rather than stretching frames.
 - AVC is the default codec; HEVC is offered only when an encoder reports support for the selected size and frame rate.
 - Resolution and frame-rate lists are filtered using camera output sizes, AE target ranges, and encoder capabilities.
@@ -25,7 +27,7 @@ APK output: app/build/outputs/apk/release/app-release.apk
 
 Available sizes, FPS, zoom, flash, OIS/EIS, exposure range, and HEVC depend on the camera HAL and hardware encoder. CFV does not advertise 1440p, 4K, 60 FPS, 120 FPS, HEVC, flash, or stabilization unless the corresponding capability is reported.
 
-The camera HAL exposes a finite set of video output sizes. CFV selects the closest native size for the requested aspect/resolution and never stretches frames. Some devices may not offer an exact requested aspect ratio or all resolution/FPS combinations.
+The camera HAL exposes a finite set of video output sizes. CFV selects the closest native size for the requested aspect/resolution and never stretches frames. Some devices may not offer an exact requested aspect ratio or all resolution/FPS combinations. Hidden physical lenses are available only when the logical camera exposes their IDs and supports physical output configurations.
 
 The 1 MB APK goal is aspirational. CI measures the release artifact size rather than assuming a target size.
 
