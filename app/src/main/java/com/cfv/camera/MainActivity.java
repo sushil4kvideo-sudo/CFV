@@ -85,8 +85,8 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
             @Override public void onCameraReady(float zoom, boolean hasFlash) {
                 ui.post(() -> {
                     maxZoom = Math.max(1f, zoom);
-                    flashButton.setEnabled(hasFlash);
-                    flashButton.setAlpha(hasFlash ? 1f : 0.35f);
+                    flashButton.setVisibility(hasFlash ? View.VISIBLE : View.GONE);
+                    switchButton.setVisibility(camera.hasOppositeCamera() ? View.VISIBLE : View.GONE);
                     updateZoomLabel(1f + (maxZoom - 1f) * zoomSlider.getProgress() / 100f);
                     status.setText("● READY");
                     status.setTextColor(0xFFFFFFFF);
@@ -265,7 +265,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
         Spinner aspect = addSpinner(content, "Aspect ratio",
                 new String[]{"9:16", "16:9", "4:3", "1:1"}, draft.aspectRatio);
         String[] resolutions = camera.getAvailableResolutions(draft.aspectRatio, draft.hevc);
-        if (resolutions.length == 0) resolutions = new String[]{"720p", "1080p"};
+        if (resolutions.length == 0) resolutions = new String[]{camera.getActiveResolutionLabel()};
         Spinner resolution = addSpinner(content, "Resolution", resolutions, draft.resolution);
         String[] rates = camera.getAvailableFrameRates();
         if (rates.length == 0) rates = new String[]{"30"};
@@ -299,6 +299,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
 
         CheckBox stabilization = addCheck(content,
                 "Automatic stabilization (OIS/EIS)", draft.stabilization);
+        stabilization.setVisibility(camera.hasStabilization() ? View.VISIBLE : View.GONE);
         CheckBox grid = addCheck(content, "Grid overlay", gridEnabled);
         int minExposure = camera.getExposureMin();
         int maxExposure = camera.getExposureMax();
@@ -310,6 +311,10 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
                 draft.exposureCompensation - minExposure)));
         content.addView(exposure, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (!camera.hasExposureCompensation()) {
+            exposureText.setVisibility(View.GONE);
+            exposure.setVisibility(View.GONE);
+        }
         exposure.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int p, boolean user) {
                 exposureText.setText("Exposure compensation: " + (minExposure + p));
