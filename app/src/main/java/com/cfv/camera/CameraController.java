@@ -182,6 +182,35 @@ final class CameraController {
     boolean hasFlash() { return flashAvailable; }
     float getZoom() { return currentZoom; }
 
+    String getActiveResolutionLabel() {
+        return videoSize == null ? config.resolution : resolutionLabelForSize(videoSize);
+    }
+
+    boolean hasStabilization() {
+        if (characteristics == null) return false;
+        int[] eis = characteristics.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
+        int[] ois = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
+        return contains(eis, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+                || contains(ois, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
+    }
+
+    boolean hasExposureCompensation() {
+        if (characteristics == null) return false;
+        Range<Integer> range = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+        return range != null && (range.getLower() != 0 || range.getUpper() != 0);
+    }
+
+    boolean hasOppositeCamera() {
+        try {
+            for (String id : manager.getCameraIdList()) {
+                CameraCharacteristics c = manager.getCameraCharacteristics(id);
+                Integer facing = c.get(CameraCharacteristics.LENS_FACING);
+                if (facing != null && facing != desiredFacing) return true;
+            }
+        } catch (CameraAccessException ignored) { }
+        return false;
+    }
+
     int getExposureMin() {
         if (characteristics == null) return -6;
         Range<Integer> range = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
@@ -206,7 +235,7 @@ final class CameraController {
                 ? new RectF(0, 0, previewSize.getHeight(), previewSize.getWidth())
                 : new RectF(0, 0, previewSize.getWidth(), previewSize.getHeight());
         bufferRect.offset(cx - bufferRect.centerX(), cy - bufferRect.centerY());
-        matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL);
+        matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.CENTER);
         float scale = Math.max((float) height / bufferRect.height(), (float) width / bufferRect.width());
         matrix.postScale(scale, scale, cx, cy);
         matrix.postRotate(rotation, cx, cy);
@@ -240,6 +269,7 @@ final class CameraController {
             }
             videoSize = chooseVideoSize(outputs, config.aspectRatio, config.resolution);
             if (videoSize == null) throw new IllegalStateException("No supported video size was found.");
+            config.resolution = resolutionLabelForSize(videoSize);
             previewSize = choosePreviewSize(map.getOutputSizes(android.graphics.SurfaceTexture.class), videoSize);
             if (previewSize == null) previewSize = videoSize;
             SurfaceTexture texture = textureView.getSurfaceTexture();
@@ -756,23 +786,24 @@ final class CameraController {
     }
 
     String[] getAvailableResolutions(String aspect, boolean hevc) {
-        if (characteristics == null) return new String[]{"720p", "1080p"};
+        if (characteristics == null) return new String[]{config.resolution};
         android.hardware.camera2.params.StreamConfigurationMap map =
                 characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-        if (map == null) return new String[]{"720p"};
+        if (map == null) return new String[]{getActiveResolutionLabel()};
         Size[] outputs = map.getOutputSizes(MediaRecorder.class);
         ArrayList<String> values = new ArrayList<>();
         String mime = hevc ? "video/hevc" : "video/avc";
         for (String item : new String[]{"480p", "720p", "1080p", "1440p", "4K"}) {
-            Size size = chooseVideoSize(outputs, aspect, item);
+            Size size = findExactVideoSize(outputs, aspect, item);
             if (size != null && hasVideoEncoder(mime, size, config.frameRate)) values.add(item);
         }
+        if (values.isEmpty()) values.add(getActiveResolutionLabel());
         return values.toArray(new String[0]);
     }
 
     String[] getAvailableCodecs(String aspect, String resolution, int fps) {
         ArrayList<String> values = new ArrayList<>();
-        Size size = chooseVideoSizeForSettings(aspect, resolution);
+        Size size = findExactVideoSizeForSettings(aspect, resolution);
         if (size != null && hasVideoEncoder("video/avc", size, fps)) values.add("H.264 / AVC");
         if (size != null && hasVideoEncoder("video/hevc", size, fps)) values.add("H.265 / HEVC");
         if (values.isEmpty()) values.add("H.264 / AVC");
@@ -784,7 +815,47 @@ final class CameraController {
         android.hardware.camera2.params.StreamConfigurationMap map =
                 characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
         if (map == null) return null;
-        return chooseVideoSize(map.getOutputSizes(MediaRecorder.class), aspect, resolution);
+        return findExactVideoSize(map.getOutputSizes(MediaRecorder.class), aspect, resolution);
+    }
+
+    private Size findExactVideoSizeForSettings(String aspect, String resolution) {
+        return chooseVideoSizeForSettings(aspect, resolution);
+    }
+
+    private Size findExactVideoSize(Size[] sizes, String aspect, String resolution) {
+        if (sizes == null) return null;
+        float wantedRatio = streamAspect(aspect);
+        int wantedLongEdge = targetHeight(resolution);
+        int tolerance = Math.max(32, Math.round(wantedLongEdge * 0.05f));
+        Size best = null;
+        int bestDifference = Integer.MAX_VALUE;
+        for (Size size : sizes) {
+            float ratio = Math.max((float) size.getWidth() / size.getHeight(),
+                    (float) size.getHeight() / size.getWidth());
+            if (Math.abs(ratio - wantedRatio) > wantedRatio * 0.03f) continue;
+            int longEdge = Math.max(size.getWidth(), size.getHeight());
+            int difference = Math.abs(longEdge - wantedLongEdge);
+            if (difference <= tolerance && difference < bestDifference) {
+                best = size;
+                bestDifference = difference;
+            }
+        }
+        return best;
+    }
+
+    private String resolutionLabelForSize(Size size) {
+        int longEdge = Math.max(size.getWidth(), size.getHeight());
+        String bestLabel = "1080p";
+        int bestDifference = Integer.MAX_VALUE;
+        String[] labels = new String[]{"480p", "720p", "1080p", "1440p", "4K"};
+        for (String label : labels) {
+            int difference = Math.abs(longEdge - targetHeight(label));
+            if (difference < bestDifference) {
+                bestDifference = difference;
+                bestLabel = label;
+            }
+        }
+        return bestLabel;
     }
 
     private boolean hasVideoEncoder(String mime, Size size, int fps) {
