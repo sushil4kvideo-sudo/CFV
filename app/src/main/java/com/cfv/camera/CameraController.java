@@ -312,21 +312,23 @@ final class CameraController {
     }
 
     void configureTransform(int width, int height) {
-        if (textureView == null || previewSize == null || width == 0 || height == 0) return;
-        float cx = width / 2f;
-        float cy = height / 2f;
-        Matrix matrix = new Matrix();
-        RectF viewRect = new RectF(0, 0, width, height);
+        if (textureView == null || previewSize == null || width <= 0 || height <= 0) return;
         int rotation = videoOrientationHint();
-        boolean quarterTurn = rotation == 90 || rotation == 270;
-        RectF bufferRect = quarterTurn
-                ? new RectF(0, 0, previewSize.getHeight(), previewSize.getWidth())
-                : new RectF(0, 0, previewSize.getWidth(), previewSize.getHeight());
-        bufferRect.offset(cx - bufferRect.centerX(), cy - bufferRect.centerY());
-        matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.CENTER);
-        float scale = Math.max((float) height / bufferRect.height(), (float) width / bufferRect.width());
-        matrix.postScale(scale, scale, cx, cy);
-        matrix.postRotate(rotation, cx, cy);
+        float bufferWidth = previewSize.getWidth();
+        float bufferHeight = previewSize.getHeight();
+        float centerX = bufferWidth / 2f;
+        float centerY = bufferHeight / 2f;
+        Matrix matrix = new Matrix();
+        matrix.setRotate(rotation, centerX, centerY);
+        RectF rotatedBounds = new RectF(0f, 0f, bufferWidth, bufferHeight);
+        matrix.mapRect(rotatedBounds);
+        float scale = Math.max(width / rotatedBounds.width(), height / rotatedBounds.height());
+        matrix.postScale(scale, scale, centerX, centerY);
+        matrix.postTranslate(width / 2f - centerX, height / 2f - centerY);
+        Integer facing = characteristics == null ? null : characteristics.get(CameraCharacteristics.LENS_FACING);
+        if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
+            matrix.postScale(-1f, 1f, width / 2f, height / 2f);
+        }
         textureView.setTransform(matrix);
     }
 
@@ -417,22 +419,31 @@ final class CameraController {
     private Size chooseVideoSize(Size[] sizes, String aspect, String resolution) {
         if (sizes == null || sizes.length == 0) return null;
         float wantedRatio = streamAspect(aspect);
-        int wantedHeight = targetHeight(resolution);
-        Size best = null;
-        double bestScore = Double.MAX_VALUE;
+        int wantedShortEdge = targetHeight(resolution);
+        Size bestMatch = null;
+        Size bestFallback = null;
+        double bestMatchError = Double.MAX_VALUE;
+        double bestFallbackScore = Double.MAX_VALUE;
         for (Size size : sizes) {
-            int w = size.getWidth();
-            int h = size.getHeight();
-            if (w <= 0 || h <= 0) continue;
-            float ratio = Math.max((float) w / h, (float) h / w);
-            double score = Math.abs(ratio - wantedRatio) * 100000.0
-                    + Math.abs(Math.max(w, h) - wantedHeight);
-            if (score < bestScore) {
-                bestScore = score;
-                best = size;
+            int width = size.getWidth();
+            int height = size.getHeight();
+            if (width <= 0 || height <= 0) continue;
+            int shortEdge = Math.min(width, height);
+            int longEdge = Math.max(width, height);
+            float ratio = (float) longEdge / (float) shortEdge;
+            double ratioError = Math.abs(ratio - wantedRatio);
+            double resolutionError = Math.abs(shortEdge - wantedShortEdge);
+            double fallbackScore = ratioError * 100000.0 + resolutionError;
+            if (fallbackScore < bestFallbackScore) {
+                bestFallbackScore = fallbackScore;
+                bestFallback = size;
+            }
+            if (ratioError <= wantedRatio * 0.03f && resolutionError < bestMatchError) {
+                bestMatchError = resolutionError;
+                bestMatch = size;
             }
         }
-        return best;
+        return bestMatch != null ? bestMatch : bestFallback;
     }
 
     private Size choosePreviewSize(Size[] sizes, Size target) {
@@ -466,12 +477,26 @@ final class CameraController {
     }
 
     private int videoOrientationHint() {
-        if ("9:16".equals(config.aspectRatio) || "4:3".equals(config.aspectRatio)) {
-            Integer orientation = characteristics == null ? 90
-                    : characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
-            return orientation == null ? 90 : orientation;
+        int sensorOrientation = 90;
+        if (characteristics != null) {
+            Integer value = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
+            if (value != null) sensorOrientation = value;
         }
-        return 0;
+        int displayDegrees = 0;
+        try {
+            android.view.WindowManager wm = (android.view.WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null) {
+                int rotation = wm.getDefaultDisplay().getRotation();
+                if (rotation == Surface.ROTATION_90) displayDegrees = 90;
+                else if (rotation == Surface.ROTATION_180) displayDegrees = 180;
+                else if (rotation == Surface.ROTATION_270) displayDegrees = 270;
+            }
+        } catch (Exception ignored) { }
+        Integer facing = characteristics == null ? null : characteristics.get(CameraCharacteristics.LENS_FACING);
+        if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
+            return (sensorOrientation + displayDegrees) % 360;
+        }
+        return (sensorOrientation - displayDegrees + 360) % 360;
     }
 
     private void createPreviewSession() {
@@ -874,22 +899,7 @@ final class CameraController {
         return values.toArray(new String[0]);
     }
 
-    String[] getAvailableAspectRatios() {
-        ArrayList<String> values = new ArrayList<>();
-        if (characteristics == null) return new String[]{"9:16"};
-        android.hardware.camera2.params.StreamConfigurationMap map =
-                characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-        if (map == null) return new String[]{"9:16"};
-        Size[] outputs = map.getOutputSizes(MediaRecorder.class);
-        if (hasAspect(outputs, 16f / 9f)) {
-            values.add("9:16");
-            values.add("16:9");
-        }
-        if (hasAspect(outputs, 4f / 3f)) values.add("4:3");
-        if (hasAspect(outputs, 1f)) values.add("1:1");
-        if (values.isEmpty()) values.add("9:16");
-        return values.toArray(new String[0]);
-    }
+    String[] getAvailableAspectRatios() { return new String[]{"9:16"}; }
 
     private boolean hasAspect(Size[] sizes, float wantedRatio) {
         if (sizes == null) return false;
