@@ -163,10 +163,17 @@ final class CameraController {
     void applyConfig(Config newConfig) {
         Config copy = newConfig.copy();
         post(() -> {
+            boolean streamChanged = !config.aspectRatio.equals(copy.aspectRatio)
+                    || !config.resolution.equals(copy.resolution);
             config = copy;
             if (!lifecycleActive || recording) return;
-            closeCameraResources();
-            openCameraInternal();
+            if (streamChanged) {
+                closeCameraResources();
+                openCameraInternal();
+            } else {
+                if (previewBuilder != null) applyControls(previewBuilder);
+                updateRepeating();
+            }
         });
     }
 
@@ -678,13 +685,22 @@ final class CameraController {
             if (contains(eis, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)) {
                 builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                         CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON);
+                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
             } else {
+                builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
                 int[] ois = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
-                if (contains(ois, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)) {
-                    builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
-                }
+                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                        contains(ois, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+                                ? CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                                : CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
             }
+        } else {
+            builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+            builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
         }
         applyZoom(builder);
     }
@@ -726,8 +742,13 @@ final class CameraController {
 
     String[] getAvailableFrameRates() {
         ArrayList<String> values = new ArrayList<>();
-        for (int fps : new int[]{24, 25, 30, 60, 120}) {
-            if (selectFpsRange(fps) != null) values.add(String.valueOf(fps));
+        if (videoSize != null) {
+            String mime = config.hevc ? "video/hevc" : "video/avc";
+            for (int fps : new int[]{24, 25, 30, 60}) {
+                if (selectFpsRange(fps) != null && hasVideoEncoder(mime, videoSize, fps)) {
+                    values.add(String.valueOf(fps));
+                }
+            }
         }
         if (values.isEmpty()) values.add("30");
         return values.toArray(new String[0]);
