@@ -833,8 +833,8 @@ final class CameraController {
             float ratio = Math.max((float) size.getWidth() / size.getHeight(),
                     (float) size.getHeight() / size.getWidth());
             if (Math.abs(ratio - wantedRatio) > wantedRatio * 0.03f) continue;
-            int longEdge = Math.max(size.getWidth(), size.getHeight());
-            int difference = Math.abs(longEdge - wantedLongEdge);
+            int shortEdge = Math.min(size.getWidth(), size.getHeight());
+            int difference = Math.abs(shortEdge - wantedLongEdge);
             if (difference <= tolerance && difference < bestDifference) {
                 best = size;
                 bestDifference = difference;
@@ -844,12 +844,12 @@ final class CameraController {
     }
 
     private String resolutionLabelForSize(Size size) {
-        int longEdge = Math.max(size.getWidth(), size.getHeight());
+        int shortEdge = Math.min(size.getWidth(), size.getHeight());
         String bestLabel = "1080p";
         int bestDifference = Integer.MAX_VALUE;
         String[] labels = new String[]{"480p", "720p", "1080p", "1440p", "4K"};
         for (String label : labels) {
-            int difference = Math.abs(longEdge - targetHeight(label));
+            int difference = Math.abs(shortEdge - targetHeight(label));
             if (difference < bestDifference) {
                 bestDifference = difference;
                 bestLabel = label;
