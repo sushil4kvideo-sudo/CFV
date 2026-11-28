@@ -253,9 +253,20 @@ final class CameraController {
             for (LensChoice item : lensChoices) if (item.label.equals(label)) { choice = item; break; }
             if (choice == null && "2x".equals(label)) {
                 selectedPhysicalId = null;
+                streamCharacteristics = characteristics;
                 selectedLensLabel = "2x";
                 currentZoom = Math.min(maxZoom, 2f);
-                if (previewBuilder != null) { applyZoom(previewBuilder); updateRepeating(); }
+                try {
+                    configureStreamSizes();
+                    if (session != null) {
+                        try { session.stopRepeating(); } catch (Exception ignored) { }
+                        session.close();
+                        session = null;
+                    }
+                    createPreviewSession();
+                } catch (Exception e) {
+                    reportError("Could not switch to 2x: " + safeMessage(e));
+                }
                 return;
             }
             String physicalId = choice == null ? null : choice.physicalId;
