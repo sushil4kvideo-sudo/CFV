@@ -263,7 +263,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
         content.setPadding(22, 8, 22, 8);
 
         Spinner aspect = addSpinner(content, "Aspect ratio",
-                new String[]{"9:16", "16:9", "4:3", "1:1"}, draft.aspectRatio);
+                camera.getAvailableAspectRatios(), draft.aspectRatio);
         String[] resolutions = camera.getAvailableResolutions(draft.aspectRatio, draft.hevc);
         if (resolutions.length == 0) resolutions = new String[]{camera.getActiveResolutionLabel()};
         Spinner resolution = addSpinner(content, "Resolution", resolutions, draft.resolution);
