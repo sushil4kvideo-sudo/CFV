@@ -423,18 +423,31 @@ final class CameraController {
 
     private String findCameraId(int facing) throws CameraAccessException {
         String fallback = null;
+        String logicalFallback = null;
         for (String id : manager.getCameraIdList()) {
-            CameraCharacteristics c = manager.getCameraCharacteristics(id);
-            Integer actual = c.get(CameraCharacteristics.LENS_FACING);
+            CameraCharacteristics candidate = manager.getCameraCharacteristics(id);
+            Integer actual = candidate.get(CameraCharacteristics.LENS_FACING);
+            if (actual == null || actual != facing) continue;
             if (fallback == null) fallback = id;
-            if (actual != null && actual == facing) return id;
+            if (Build.VERSION.SDK_INT >= 28) {
+                int[] capabilities = candidate.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+                if (contains(capabilities,
+                        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA)) {
+                    logicalFallback = id;
+                    break;
+                }
+            }
         }
-        if (fallback != null) {
-            CameraCharacteristics c = manager.getCameraCharacteristics(fallback);
-            Integer actual = c.get(CameraCharacteristics.LENS_FACING);
+        if (logicalFallback != null) return logicalFallback;
+        if (fallback != null) return fallback;
+        String[] ids = manager.getCameraIdList();
+        if (ids.length > 0) {
+            CameraCharacteristics first = manager.getCameraCharacteristics(ids[0]);
+            Integer actual = first.get(CameraCharacteristics.LENS_FACING);
             if (actual != null) desiredFacing = actual;
+            return ids[0];
         }
-        return fallback;
+        return null;
     }
 
     private Size chooseVideoSize(Size[] sizes, String aspect, String resolution) {
