@@ -13,12 +13,24 @@ import android.view.View;
 public final class CameraIconView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private boolean active;
+    private String resolutionTop = "FHD";
+    private String resolutionBottom = "30";
 
     public CameraIconView(Context context, AttributeSet attrs) { super(context, attrs); }
     public CameraIconView(Context context) { super(context); }
 
     public void setActive(boolean value) {
         if (active != value) { active = value; invalidate(); }
+    }
+
+    public void setResolutionText(String resolution, int fps) {
+        if ("4K".equals(resolution)) resolutionTop = "4K";
+        else if ("1440p".equals(resolution)) resolutionTop = "QHD";
+        else if ("1080p".equals(resolution)) resolutionTop = "FHD";
+        else if ("720p".equals(resolution)) resolutionTop = "HD";
+        else resolutionTop = "SD";
+        resolutionBottom = String.valueOf(fps);
+        invalidate();
     }
 
     private void stroke(float width) {
@@ -107,9 +119,9 @@ public final class CameraIconView extends View {
         paint.setTextAlign(Paint.Align.CENTER);
         paint.setTextSize(17);
         paint.setFakeBoldText(true);
-        c.drawText("FHD", 24, 20, paint);
+        c.drawText(resolutionTop, 24, 20, paint);
         paint.setTextSize(14);
-        c.drawText("30", 24, 39, paint);
+        c.drawText(resolutionBottom, 24, 39, paint);
         paint.setFakeBoldText(false);
     }
 
