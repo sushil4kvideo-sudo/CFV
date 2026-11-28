@@ -1,0 +1,1 @@
+-keep public class com.cfv.camera.MainActivity { public <init>(); }
