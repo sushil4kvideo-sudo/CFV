@@ -16,11 +16,13 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.MeteringRectangle;
+import android.hardware.camera2.params.OutputConfiguration;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.media.MediaRecorder;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -57,7 +59,7 @@ final class CameraController {
         int audioSampleRate = 48000;
         boolean automaticBitrate = true;
         int videoBitrate = 12000000;
-        boolean stabilization = true;
+        boolean stabilization = false;
         int exposureCompensation;
         Config copy() {
             Config c = new Config();
@@ -76,6 +78,16 @@ final class CameraController {
         }
     }
 
+    private static final class LensChoice {
+        final String label;
+        final String physicalId;
+        LensChoice(String label, String physicalId) { this.label = label; this.physicalId = physicalId; }
+    }
+
+    private final ArrayList<LensChoice> lensChoices = new ArrayList<>();
+    private String selectedPhysicalId;
+    private String selectedLensLabel = "1x";
+
     private final Context context;
     private final CameraManager manager;
     private final Listener listener;
@@ -87,7 +99,9 @@ final class CameraController {
     private CaptureRequest.Builder previewBuilder;
     private CaptureRequest.Builder recordBuilder;
     private CameraCharacteristics characteristics;
+    private CameraCharacteristics streamCharacteristics;
     private String cameraId;
+    private String defaultCameraId;
     private int desiredFacing = CameraCharacteristics.LENS_FACING_BACK;
     private Size videoSize;
     private Size previewSize;
@@ -156,6 +170,10 @@ final class CameraController {
             if (recording) return;
             desiredFacing = desiredFacing == CameraCharacteristics.LENS_FACING_BACK
                     ? CameraCharacteristics.LENS_FACING_FRONT : CameraCharacteristics.LENS_FACING_BACK;
+            selectedPhysicalId = null;
+            streamCharacteristics = null;
+            selectedLensLabel = "1x";
+            currentZoom = 1f;
             closeCameraResources();
             if (lifecycleActive) openCameraInternal();
         });
@@ -211,6 +229,107 @@ final class CameraController {
         return false;
     }
 
+    String[] getAvailableLensLabels() {
+        ArrayList<String> labels = new ArrayList<>();
+        for (LensChoice choice : lensChoices) if (!labels.contains(choice.label)) labels.add(choice.label);
+        if (maxZoom >= 2f && !labels.contains("2x")) labels.add("2x");
+        if (!labels.contains("1x")) labels.add(0, "1x");
+        return labels.toArray(new String[0]);
+    }
+
+    boolean supportsLens(String label) {
+        if ("1x".equals(label)) return true;
+        if ("2x".equals(label) && maxZoom >= 2f) return true;
+        for (LensChoice choice : lensChoices) if (choice.label.equals(label)) return true;
+        return false;
+    }
+
+    String getSelectedLensLabel() { return selectedLensLabel; }
+
+    void selectLens(String label) {
+        post(() -> {
+            if (recording || !lifecycleActive || !supportsLens(label)) return;
+            LensChoice choice = null;
+            for (LensChoice item : lensChoices) if (item.label.equals(label)) { choice = item; break; }
+            if (choice == null && "2x".equals(label)) {
+                selectedPhysicalId = null;
+                streamCharacteristics = characteristics;
+                selectedLensLabel = "2x";
+                currentZoom = Math.min(maxZoom, 2f);
+                try {
+                    configureStreamSizes();
+                    if (session != null) {
+                        try { session.stopRepeating(); } catch (Exception ignored) { }
+                        session.close();
+                        session = null;
+                    }
+                    createPreviewSession();
+                } catch (Exception e) {
+                    reportError("Could not switch to 2x: " + safeMessage(e));
+                }
+                return;
+            }
+            String physicalId = choice == null ? null : choice.physicalId;
+            try {
+                if (physicalId == null && "1x".equals(label)) {
+                    selectedPhysicalId = null;
+                    streamCharacteristics = characteristics;
+                    selectedLensLabel = "1x";
+                    currentZoom = 1f;
+                } else if (physicalId != null && Build.VERSION.SDK_INT >= 28) {
+                    selectedPhysicalId = physicalId;
+                    streamCharacteristics = manager.getCameraCharacteristics(physicalId);
+                    selectedLensLabel = label;
+                    currentZoom = 1f;
+                } else {
+                    return;
+                }
+                configureStreamSizes();
+                if (session != null) {
+                    try { session.stopRepeating(); } catch (Exception ignored) { }
+                    session.close();
+                    session = null;
+                }
+                createPreviewSession();
+            } catch (Exception e) {
+                selectedPhysicalId = null;
+                streamCharacteristics = characteristics;
+                selectedLensLabel = "1x";
+                try { configureStreamSizes(); } catch (Exception ignored) { }
+                createPreviewSession();
+                reportError("Could not switch to " + label + " lens: " + safeMessage(e));
+            }
+        });
+    }
+
+    private void discoverPhysicalLenses() {
+        lensChoices.clear();
+        lensChoices.add(new LensChoice("1x", null));
+        selectedPhysicalId = null;
+        selectedLensLabel = "1x";
+        currentZoom = 1f;
+        if (Build.VERSION.SDK_INT < 28 || characteristics == null) return;
+        try {
+            float[] main = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+            if (main == null || main.length == 0 || main[0] <= 0f) return;
+            for (String physicalId : characteristics.getPhysicalCameraIds()) {
+                try {
+                    CameraCharacteristics physical = manager.getCameraCharacteristics(physicalId);
+                    Integer facing = physical.get(CameraCharacteristics.LENS_FACING);
+                    if (facing != null && facing != desiredFacing) continue;
+                    float[] focal = physical.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+                    if (focal == null || focal.length == 0 || focal[0] <= 0f) continue;
+                    float ratio = focal[0] / main[0];
+                    String label = ratio <= 0.78f ? "0.5x" : (ratio >= 1.35f ? "2x" : null);
+                    if (label == null) continue;
+                    boolean duplicate = false;
+                    for (LensChoice existing : lensChoices) if (existing.label.equals(label)) duplicate = true;
+                    if (!duplicate) lensChoices.add(new LensChoice(label, physicalId));
+                } catch (CameraAccessException | IllegalArgumentException ignored) { }
+            }
+        } catch (RuntimeException ignored) { }
+    }
+
     int getExposureMin() {
         if (characteristics == null) return -6;
         Range<Integer> range = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
@@ -224,21 +343,24 @@ final class CameraController {
     }
 
     void configureTransform(int width, int height) {
-        if (textureView == null || previewSize == null || width == 0 || height == 0) return;
-        float cx = width / 2f;
-        float cy = height / 2f;
-        Matrix matrix = new Matrix();
-        RectF viewRect = new RectF(0, 0, width, height);
+        if (textureView == null || previewSize == null || width <= 0 || height <= 0) return;
         int rotation = videoOrientationHint();
-        boolean quarterTurn = rotation == 90 || rotation == 270;
-        RectF bufferRect = quarterTurn
-                ? new RectF(0, 0, previewSize.getHeight(), previewSize.getWidth())
-                : new RectF(0, 0, previewSize.getWidth(), previewSize.getHeight());
-        bufferRect.offset(cx - bufferRect.centerX(), cy - bufferRect.centerY());
-        matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.CENTER);
-        float scale = Math.max((float) height / bufferRect.height(), (float) width / bufferRect.width());
-        matrix.postScale(scale, scale, cx, cy);
-        matrix.postRotate(rotation, cx, cy);
+        float bufferWidth = previewSize.getWidth();
+        float bufferHeight = previewSize.getHeight();
+        float centerX = bufferWidth / 2f;
+        float centerY = bufferHeight / 2f;
+        Matrix matrix = new Matrix();
+        matrix.setRotate(rotation, centerX, centerY);
+        RectF rotatedBounds = new RectF(0f, 0f, bufferWidth, bufferHeight);
+        matrix.mapRect(rotatedBounds);
+        float scale = Math.max(width / rotatedBounds.width(), height / rotatedBounds.height());
+        matrix.postScale(scale, scale, centerX, centerY);
+        matrix.postTranslate(width / 2f - centerX, height / 2f - centerY);
+        CameraCharacteristics active = streamCharacteristics != null ? streamCharacteristics : characteristics;
+        Integer facing = active == null ? null : active.get(CameraCharacteristics.LENS_FACING);
+        if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
+            matrix.postScale(-1f, 1f, width / 2f, height / 2f);
+        }
         textureView.setTransform(matrix);
     }
 
@@ -249,29 +371,20 @@ final class CameraController {
             return;
         }
         try {
-            cameraId = findCameraId(desiredFacing);
+            cameraId = defaultCameraId = findCameraId(desiredFacing);
             if (cameraId == null) {
                 reportError("No usable camera was found.");
                 return;
             }
             characteristics = manager.getCameraCharacteristics(cameraId);
+            streamCharacteristics = characteristics;
+            discoverPhysicalLenses();
             flashAvailable = Boolean.TRUE.equals(characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
             maxZoom = 1f;
             Float reportedZoom = characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
             if (reportedZoom != null) maxZoom = Math.max(1f, reportedZoom);
             currentZoom = Math.min(currentZoom, maxZoom);
-            android.hardware.camera2.params.StreamConfigurationMap map =
-                    characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-            if (map == null) throw new IllegalStateException("Camera output configuration is unavailable.");
-            Size[] outputs = map.getOutputSizes(MediaRecorder.class);
-            if (outputs == null || outputs.length == 0) {
-                throw new IllegalStateException("This camera has no video recording output.");
-            }
-            videoSize = chooseVideoSize(outputs, config.aspectRatio, config.resolution);
-            if (videoSize == null) throw new IllegalStateException("No supported video size was found.");
-            config.resolution = resolutionLabelForSize(videoSize);
-            previewSize = choosePreviewSize(map.getOutputSizes(android.graphics.SurfaceTexture.class), videoSize);
-            if (previewSize == null) previewSize = videoSize;
+            configureStreamSizes();
             SurfaceTexture texture = textureView.getSurfaceTexture();
             if (texture == null) return;
             texture.setDefaultBufferSize(previewSize.getWidth(), previewSize.getHeight());
@@ -311,39 +424,61 @@ final class CameraController {
 
     private String findCameraId(int facing) throws CameraAccessException {
         String fallback = null;
+        String logicalFallback = null;
         for (String id : manager.getCameraIdList()) {
-            CameraCharacteristics c = manager.getCameraCharacteristics(id);
-            Integer actual = c.get(CameraCharacteristics.LENS_FACING);
+            CameraCharacteristics candidate = manager.getCameraCharacteristics(id);
+            Integer actual = candidate.get(CameraCharacteristics.LENS_FACING);
+            if (actual == null || actual != facing) continue;
             if (fallback == null) fallback = id;
-            if (actual != null && actual == facing) return id;
+            if (Build.VERSION.SDK_INT >= 28) {
+                int[] capabilities = candidate.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+                if (contains(capabilities,
+                        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA)) {
+                    logicalFallback = id;
+                    break;
+                }
+            }
         }
-        if (fallback != null) {
-            CameraCharacteristics c = manager.getCameraCharacteristics(fallback);
-            Integer actual = c.get(CameraCharacteristics.LENS_FACING);
+        if (logicalFallback != null) return logicalFallback;
+        if (fallback != null) return fallback;
+        String[] ids = manager.getCameraIdList();
+        if (ids.length > 0) {
+            CameraCharacteristics first = manager.getCameraCharacteristics(ids[0]);
+            Integer actual = first.get(CameraCharacteristics.LENS_FACING);
             if (actual != null) desiredFacing = actual;
+            return ids[0];
         }
-        return fallback;
+        return null;
     }
 
     private Size chooseVideoSize(Size[] sizes, String aspect, String resolution) {
         if (sizes == null || sizes.length == 0) return null;
         float wantedRatio = streamAspect(aspect);
-        int wantedHeight = targetHeight(resolution);
-        Size best = null;
-        double bestScore = Double.MAX_VALUE;
+        int wantedShortEdge = targetHeight(resolution);
+        Size bestMatch = null;
+        Size bestFallback = null;
+        double bestMatchError = Double.MAX_VALUE;
+        double bestFallbackScore = Double.MAX_VALUE;
         for (Size size : sizes) {
-            int w = size.getWidth();
-            int h = size.getHeight();
-            if (w <= 0 || h <= 0) continue;
-            float ratio = Math.max((float) w / h, (float) h / w);
-            double score = Math.abs(ratio - wantedRatio) * 100000.0
-                    + Math.abs(Math.max(w, h) - wantedHeight);
-            if (score < bestScore) {
-                bestScore = score;
-                best = size;
+            int width = size.getWidth();
+            int height = size.getHeight();
+            if (width <= 0 || height <= 0) continue;
+            int shortEdge = Math.min(width, height);
+            int longEdge = Math.max(width, height);
+            float ratio = (float) longEdge / (float) shortEdge;
+            double ratioError = Math.abs(ratio - wantedRatio);
+            double resolutionError = Math.abs(shortEdge - wantedShortEdge);
+            double fallbackScore = ratioError * 100000.0 + resolutionError;
+            if (fallbackScore < bestFallbackScore) {
+                bestFallbackScore = fallbackScore;
+                bestFallback = size;
+            }
+            if (ratioError <= wantedRatio * 0.03f && resolutionError < bestMatchError) {
+                bestMatchError = resolutionError;
+                bestMatch = size;
             }
         }
-        return best;
+        return bestMatch != null ? bestMatch : bestFallback;
     }
 
     private Size choosePreviewSize(Size[] sizes, Size target) {
@@ -377,12 +512,81 @@ final class CameraController {
     }
 
     private int videoOrientationHint() {
-        if ("9:16".equals(config.aspectRatio) || "4:3".equals(config.aspectRatio)) {
-            Integer orientation = characteristics == null ? 90
-                    : characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
-            return orientation == null ? 90 : orientation;
+        int sensorOrientation = 90;
+        CameraCharacteristics active = streamCharacteristics != null ? streamCharacteristics : characteristics;
+        if (active != null) {
+            Integer value = active.get(CameraCharacteristics.SENSOR_ORIENTATION);
+            if (value != null) sensorOrientation = value;
         }
-        return 0;
+        int displayDegrees = 0;
+        try {
+            android.view.WindowManager wm = (android.view.WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null) {
+                int rotation = wm.getDefaultDisplay().getRotation();
+                if (rotation == Surface.ROTATION_90) displayDegrees = 90;
+                else if (rotation == Surface.ROTATION_180) displayDegrees = 180;
+                else if (rotation == Surface.ROTATION_270) displayDegrees = 270;
+            }
+        } catch (Exception ignored) { }
+        Integer facing = active == null ? null : active.get(CameraCharacteristics.LENS_FACING);
+        if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
+            return (sensorOrientation + displayDegrees) % 360;
+        }
+        return (sensorOrientation - displayDegrees + 360) % 360;
+    }
+
+    private void configureStreamSizes() throws CameraAccessException {
+        CameraCharacteristics active = streamCharacteristics != null
+                ? streamCharacteristics : characteristics;
+        if (active == null) throw new IllegalStateException("Camera characteristics are unavailable.");
+        android.hardware.camera2.params.StreamConfigurationMap map =
+                active.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        if (map == null) throw new IllegalStateException("Camera output configuration is unavailable.");
+        Size[] outputs = map.getOutputSizes(MediaRecorder.class);
+        if (outputs == null || outputs.length == 0) {
+            throw new IllegalStateException("This camera has no video recording output.");
+        }
+        videoSize = chooseVideoSize(outputs, config.aspectRatio, config.resolution);
+        if (videoSize == null) throw new IllegalStateException("No supported video size was found.");
+        config.resolution = resolutionLabelForSize(videoSize);
+        previewSize = choosePreviewSize(
+                map.getOutputSizes(android.graphics.SurfaceTexture.class), videoSize);
+        if (previewSize == null) previewSize = videoSize;
+        if (textureView != null && textureView.getSurfaceTexture() != null) {
+            textureView.getSurfaceTexture().setDefaultBufferSize(
+                    previewSize.getWidth(), previewSize.getHeight());
+        }
+        if (textureView != null) configureTransform(textureView.getWidth(), textureView.getHeight());
+    }
+
+    private void createConfiguredCaptureSession(List<Surface> surfaces,
+            CameraCaptureSession.StateCallback callback, Handler callbackHandler)
+            throws CameraAccessException {
+        if (Build.VERSION.SDK_INT >= 28 && selectedPhysicalId != null) {
+            ArrayList<OutputConfiguration> outputs = new ArrayList<>();
+            for (Surface surface : surfaces) {
+                OutputConfiguration output = new OutputConfiguration(surface);
+                output.setPhysicalCameraId(selectedPhysicalId);
+                outputs.add(output);
+            }
+            device.createCaptureSessionByOutputConfigurations(outputs, callback, callbackHandler);
+        } else {
+            device.createCaptureSession(surfaces, callback, callbackHandler);
+        }
+    }
+
+    private boolean fallbackToLogicalCamera() {
+        if (selectedPhysicalId == null || characteristics == null) return false;
+        selectedPhysicalId = null;
+        selectedLensLabel = "1x";
+        streamCharacteristics = characteristics;
+        currentZoom = 1f;
+        try {
+            configureStreamSizes();
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private void createPreviewSession() {
@@ -393,7 +597,7 @@ final class CameraController {
             previewBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
             previewBuilder.addTarget(previewSurface);
             applyControls(previewBuilder);
-            device.createCaptureSession(Collections.singletonList(previewSurface),
+            createConfiguredCaptureSession(Collections.singletonList(previewSurface),
                     new CameraCaptureSession.StateCallback() {
                         @Override public void onConfigured(CameraCaptureSession configured) {
                             if (device == null || !lifecycleActive) {
@@ -412,6 +616,10 @@ final class CameraController {
                         }
                         @Override public void onConfigureFailed(CameraCaptureSession failed) {
                             failed.close();
+                            if (fallbackToLogicalCamera()) {
+                                createPreviewSession();
+                                return;
+                            }
                             reportError("Camera preview session could not be configured.");
                         }
                     }, handler);
@@ -448,7 +656,7 @@ final class CameraController {
             applyControls(recordBuilder);
             Range<Integer> range = selectFpsRange(config.frameRate);
             if (range != null) recordBuilder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range);
-            device.createCaptureSession(Arrays.asList(previewSurface, recorderSurface),
+            createConfiguredCaptureSession(Arrays.asList(previewSurface, recorderSurface),
                     new CameraCaptureSession.StateCallback() {
                         @Override public void onConfigured(CameraCaptureSession configured) {
                             if (device == null || !lifecycleActive) {
@@ -471,7 +679,11 @@ final class CameraController {
                         }
                         @Override public void onConfigureFailed(CameraCaptureSession failed) {
                             failed.close();
-                            reportError("Recording session configuration failed.");
+                            if (fallbackToLogicalCamera()) {
+                                reportError("This physical lens cannot record the selected format. Switched back to 1x; tap record again.");
+                            } else {
+                                reportError("Recording session configuration failed.");
+                            }
                             finishRecording(true);
                         }
                     }, handler);
@@ -619,6 +831,7 @@ final class CameraController {
         previewBuilder = null;
         recordBuilder = null;
         characteristics = null;
+        streamCharacteristics = null;
         videoSize = null;
         previewSize = null;
         flashAvailable = false;
@@ -645,7 +858,7 @@ final class CameraController {
     }
 
     private void applyZoom(CaptureRequest.Builder builder) {
-        if (characteristics == null) return;
+        if (characteristics == null || selectedPhysicalId != null) return;
         Rect active = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
         if (active == null) return;
         float ratio = Math.max(1f, Math.min(maxZoom, currentZoom));
@@ -785,22 +998,7 @@ final class CameraController {
         return values.toArray(new String[0]);
     }
 
-    String[] getAvailableAspectRatios() {
-        ArrayList<String> values = new ArrayList<>();
-        if (characteristics == null) return new String[]{"9:16"};
-        android.hardware.camera2.params.StreamConfigurationMap map =
-                characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-        if (map == null) return new String[]{"9:16"};
-        Size[] outputs = map.getOutputSizes(MediaRecorder.class);
-        if (hasAspect(outputs, 16f / 9f)) {
-            values.add("9:16");
-            values.add("16:9");
-        }
-        if (hasAspect(outputs, 4f / 3f)) values.add("4:3");
-        if (hasAspect(outputs, 1f)) values.add("1:1");
-        if (values.isEmpty()) values.add("9:16");
-        return values.toArray(new String[0]);
-    }
+    String[] getAvailableAspectRatios() { return new String[]{"9:16"}; }
 
     private boolean hasAspect(Size[] sizes, float wantedRatio) {
         if (sizes == null) return false;
@@ -813,9 +1011,10 @@ final class CameraController {
     }
 
     String[] getAvailableResolutions(String aspect, boolean hevc) {
-        if (characteristics == null) return new String[]{config.resolution};
+        CameraCharacteristics active = streamCharacteristics != null ? streamCharacteristics : characteristics;
+        if (active == null) return new String[]{config.resolution};
         android.hardware.camera2.params.StreamConfigurationMap map =
-                characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                active.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
         if (map == null) return new String[]{getActiveResolutionLabel()};
         Size[] outputs = map.getOutputSizes(MediaRecorder.class);
         ArrayList<String> values = new ArrayList<>();
@@ -838,9 +1037,10 @@ final class CameraController {
     }
 
     private Size chooseVideoSizeForSettings(String aspect, String resolution) {
-        if (characteristics == null) return null;
+        CameraCharacteristics active = streamCharacteristics != null ? streamCharacteristics : characteristics;
+        if (active == null) return null;
         android.hardware.camera2.params.StreamConfigurationMap map =
-                characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                active.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
         if (map == null) return null;
         return findExactVideoSize(map.getOutputSizes(MediaRecorder.class), aspect, resolution);
     }
