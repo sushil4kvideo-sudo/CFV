@@ -16,11 +16,13 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.MeteringRectangle;
+import android.hardware.camera2.params.OutputConfiguration;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.media.MediaRecorder;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -76,6 +78,16 @@ final class CameraController {
         }
     }
 
+    private static final class LensChoice {
+        final String label;
+        final String physicalId;
+        LensChoice(String label, String physicalId) { this.label = label; this.physicalId = physicalId; }
+    }
+
+    private final ArrayList<LensChoice> lensChoices = new ArrayList<>();
+    private String selectedPhysicalId;
+    private String selectedLensLabel = "1x";
+
     private final Context context;
     private final CameraManager manager;
     private final Listener listener;
@@ -88,6 +100,7 @@ final class CameraController {
     private CaptureRequest.Builder recordBuilder;
     private CameraCharacteristics characteristics;
     private String cameraId;
+    private String defaultCameraId;
     private int desiredFacing = CameraCharacteristics.LENS_FACING_BACK;
     private Size videoSize;
     private Size previewSize;
@@ -156,6 +169,8 @@ final class CameraController {
             if (recording) return;
             desiredFacing = desiredFacing == CameraCharacteristics.LENS_FACING_BACK
                     ? CameraCharacteristics.LENS_FACING_FRONT : CameraCharacteristics.LENS_FACING_BACK;
+            selectedPhysicalId = null;
+            selectedLensLabel = "1x";
             closeCameraResources();
             if (lifecycleActive) openCameraInternal();
         });
@@ -211,6 +226,79 @@ final class CameraController {
         return false;
     }
 
+    String[] getAvailableLensLabels() {
+        ArrayList<String> labels = new ArrayList<>();
+        for (LensChoice choice : lensChoices) if (!labels.contains(choice.label)) labels.add(choice.label);
+        if (maxZoom >= 2f && !labels.contains("2x")) labels.add("2x");
+        if (!labels.contains("1x")) labels.add(0, "1x");
+        return labels.toArray(new String[0]);
+    }
+
+    boolean supportsLens(String label) {
+        if ("1x".equals(label)) return true;
+        if ("2x".equals(label) && maxZoom >= 2f) return true;
+        for (LensChoice choice : lensChoices) if (choice.label.equals(label)) return true;
+        return false;
+    }
+
+    String getSelectedLensLabel() { return selectedLensLabel; }
+
+    void selectLens(String label) {
+        post(() -> {
+            if (recording || !lifecycleActive || !supportsLens(label)) return;
+            LensChoice choice = null;
+            for (LensChoice item : lensChoices) if (item.label.equals(label)) { choice = item; break; }
+            if (choice == null && "2x".equals(label)) {
+                selectedPhysicalId = null;
+                selectedLensLabel = "2x";
+                currentZoom = Math.min(maxZoom, 2f);
+                if (previewBuilder != null) { applyZoom(previewBuilder); updateRepeating(); }
+                return;
+            }
+            String physicalId = choice == null ? null : choice.physicalId;
+            if (physicalId == null && "1x".equals(label)) {
+                selectedPhysicalId = null;
+                selectedLensLabel = "1x";
+                currentZoom = 1f;
+            } else if (physicalId != null) {
+                selectedPhysicalId = physicalId;
+                selectedLensLabel = label;
+                currentZoom = 1f;
+            } else {
+                return;
+            }
+            if (session != null) { try { session.stopRepeating(); } catch (Exception ignored) { } session.close(); session = null; }
+            createPreviewSession();
+        });
+    }
+
+    private void discoverPhysicalLenses() {
+        lensChoices.clear();
+        lensChoices.add(new LensChoice("1x", null));
+        selectedPhysicalId = null;
+        selectedLensLabel = "1x";
+        if (Build.VERSION.SDK_INT < 28 || characteristics == null) return;
+        try {
+            float[] main = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+            if (main == null || main.length == 0 || main[0] <= 0f) return;
+            for (String physicalId : characteristics.getPhysicalCameraIds()) {
+                try {
+                    CameraCharacteristics physical = manager.getCameraCharacteristics(physicalId);
+                    Integer facing = physical.get(CameraCharacteristics.LENS_FACING);
+                    if (facing != null && facing != desiredFacing) continue;
+                    float[] focal = physical.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+                    if (focal == null || focal.length == 0 || focal[0] <= 0f) continue;
+                    float ratio = focal[0] / main[0];
+                    String label = ratio <= 0.78f ? "0.5x" : (ratio >= 1.35f ? "2x" : null);
+                    if (label == null) continue;
+                    boolean duplicate = false;
+                    for (LensChoice existing : lensChoices) if (existing.label.equals(label)) duplicate = true;
+                    if (!duplicate) lensChoices.add(new LensChoice(label, physicalId));
+                } catch (CameraAccessException | IllegalArgumentException ignored) { }
+            }
+        } catch (RuntimeException ignored) { }
+    }
+
     int getExposureMin() {
         if (characteristics == null) return -6;
         Range<Integer> range = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
@@ -249,12 +337,13 @@ final class CameraController {
             return;
         }
         try {
-            cameraId = findCameraId(desiredFacing);
+            cameraId = defaultCameraId = findCameraId(desiredFacing);
             if (cameraId == null) {
                 reportError("No usable camera was found.");
                 return;
             }
             characteristics = manager.getCameraCharacteristics(cameraId);
+            discoverPhysicalLenses();
             flashAvailable = Boolean.TRUE.equals(characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
             maxZoom = 1f;
             Float reportedZoom = characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
