@@ -785,6 +785,33 @@ final class CameraController {
         return values.toArray(new String[0]);
     }
 
+    String[] getAvailableAspectRatios() {
+        ArrayList<String> values = new ArrayList<>();
+        if (characteristics == null) return new String[]{"9:16"};
+        android.hardware.camera2.params.StreamConfigurationMap map =
+                characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        if (map == null) return new String[]{"9:16"};
+        Size[] outputs = map.getOutputSizes(MediaRecorder.class);
+        if (hasAspect(outputs, 16f / 9f)) {
+            values.add("9:16");
+            values.add("16:9");
+        }
+        if (hasAspect(outputs, 4f / 3f)) values.add("4:3");
+        if (hasAspect(outputs, 1f)) values.add("1:1");
+        if (values.isEmpty()) values.add("9:16");
+        return values.toArray(new String[0]);
+    }
+
+    private boolean hasAspect(Size[] sizes, float wantedRatio) {
+        if (sizes == null) return false;
+        for (Size size : sizes) {
+            float ratio = Math.max((float) size.getWidth() / size.getHeight(),
+                    (float) size.getHeight() / size.getWidth());
+            if (Math.abs(ratio - wantedRatio) <= wantedRatio * 0.03f) return true;
+        }
+        return false;
+    }
+
     String[] getAvailableResolutions(String aspect, boolean hevc) {
         if (characteristics == null) return new String[]{config.resolution};
         android.hardware.camera2.params.StreamConfigurationMap map =
