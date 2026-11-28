@@ -307,6 +307,7 @@ final class CameraController {
         lensChoices.add(new LensChoice("1x", null));
         selectedPhysicalId = null;
         selectedLensLabel = "1x";
+        currentZoom = 1f;
         if (Build.VERSION.SDK_INT < 28 || characteristics == null) return;
         try {
             float[] main = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
